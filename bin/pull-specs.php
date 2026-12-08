@@ -13,6 +13,10 @@ declare(strict_types=1);
  * The public GitHub spec collection is the source for versions and paths.
  * Read the distilled docs/verified-paths.md, never the multi-thousand-line raw
  * specs, when you need a path.
+ *
+ * docs/spec-shapes.json is the request/response shape baseline: each run prints
+ * what changed against it (a removed field, a newly required one), since HubSpot
+ * also edits a release's spec in place without a new version.
  */
 const COLLECTION = 'https://api.github.com/repos/HubSpot/HubSpot-public-api-spec-collection/git/trees/main?recursive=1';
 const RAW = 'https://raw.githubusercontent.com/HubSpot/HubSpot-public-api-spec-collection/main/';
@@ -20,6 +24,7 @@ const CATALOG = 'https://api.hubapi.com/public/api/spec/v2/specs';
 const CACHE_DIR = __DIR__.'/../.spec-cache';
 const OUT_JSON = __DIR__.'/../docs/verified-paths.json';
 const OUT_MD = __DIR__.'/../docs/verified-paths.md';
+const OUT_SHAPES = __DIR__.'/../docs/spec-shapes.json';
 
 /**
  * The APIs this package covers, keyed by our short name. `version` is a regex
@@ -127,6 +132,72 @@ function newer_releases(array $releases, string $pinned): array
         && strcmp($r['releaseVersion'], $pinned) > 0));
 }
 
+/**
+ * One line per shape fact a caller depends on: operations, parameters, the
+ * request/response schema each operation uses, schema fields with their type,
+ * required fields, and short enums. Long enums (e.g. ~700 language codes) are
+ * reduced to a count so they do not drown the diff.
+ *
+ * @param  array<string, mixed>  $spec
+ * @return list<string>
+ */
+function shape_facts(array $spec): array
+{
+    $type = static function (mixed $schema): string {
+        if (! is_array($schema)) {
+            return '?';
+        }
+        if (isset($schema['$ref'])) {
+            return basename($schema['$ref']);
+        }
+        if (($schema['type'] ?? null) === 'array') {
+            return 'array<'.(isset($schema['items']['$ref']) ? basename($schema['items']['$ref']) : ($schema['items']['type'] ?? '?')).'>';
+        }
+        $enum = $schema['enum'] ?? null;
+        $suffix = is_array($enum) ? (count($enum) <= 30 ? ' ['.implode(',', $enum).']' : ' ['.count($enum).' values]') : '';
+
+        return ($schema['type'] ?? (isset($schema['allOf']) || isset($schema['oneOf']) || isset($schema['anyOf']) ? 'composed' : '?')).$suffix;
+    };
+
+    $facts = [];
+    foreach ($spec['paths'] ?? [] as $path => $ops) {
+        foreach ($ops as $method => $op) {
+            if (! is_array($op) || ! isset($op['responses'])) {
+                continue;
+            }
+            $label = strtoupper($method).' '.$path;
+            $facts[] = "op {$label}";
+            foreach ($op['parameters'] ?? [] as $p) {
+                if (isset($p['name'])) {
+                    $facts[] = "param {$label} {$p['in']}:{$p['name']}".(empty($p['required']) ? '' : ' required');
+                }
+            }
+            if (isset($op['requestBody']['content'])) {
+                foreach ($op['requestBody']['content'] as $mime => $c) {
+                    $facts[] = "body {$label} {$mime}: ".$type($c['schema'] ?? null).(empty($op['requestBody']['required']) ? '' : ' required');
+                }
+            }
+            foreach ($op['responses'] as $code => $r) {
+                $facts[] = "response {$label} {$code}: ".$type($r['content']['application/json']['schema'] ?? ($r['content']['*/*']['schema'] ?? null));
+            }
+        }
+    }
+    foreach ($spec['components']['schemas'] ?? [] as $name => $schema) {
+        foreach ($schema['properties'] ?? [] as $prop => $def) {
+            $facts[] = "field {$name}.{$prop}: ".$type($def);
+        }
+        foreach ($schema['required'] ?? [] as $prop) {
+            $facts[] = "required {$name}.{$prop}";
+        }
+        if (isset($schema['enum'])) {
+            $facts[] = "enum {$name}: ".$type($schema);
+        }
+    }
+    sort($facts);
+
+    return array_values(array_unique($facts));
+}
+
 echo "Fetching collection and catalog...\n";
 // Always fresh: cached release lists would hide newer releases.
 $collection = json_decode(http_get(COLLECTION), true, flags: JSON_THROW_ON_ERROR);
@@ -139,6 +210,7 @@ $catalog = json_decode(http_get(CATALOG), true, flags: JSON_THROW_ON_ERROR);
 $outdated = 0;
 
 $result = [];
+$shapes = [];
 foreach (WANTED as $key => $want) {
     $stages = [];
     foreach ($catalog['results'] as $api) {
@@ -163,6 +235,8 @@ foreach (WANTED as $key => $want) {
                 'releaseVersion' => $version,
                 'stage' => $stages[$version] ?? 'UNLISTED',
                 'rollout' => $rollout,
+                // HubSpot edits rollout files in place, so the blob sha keys the cache.
+                'sha' => $item['sha'],
                 'openApi' => RAW.implode('/', array_map('rawurlencode', explode('/', $path))),
             ];
         }
@@ -186,9 +260,10 @@ foreach (WANTED as $key => $want) {
         fwrite(STDERR, "  ! {$key}: newer release {$r['releaseVersion']} [{$r['stage']}]\n");
         $outdated++;
     }
-    $spec = cached_json("collection-{$key}@{$release['releaseVersion']}-{$release['rollout']}", $release['openApi']);
+    $spec = cached_json("collection-{$key}@{$release['releaseVersion']}-{$release['rollout']}-{$release['sha']}", $release['openApi']);
     $paths = array_keys($spec['paths'] ?? []);
     sort($paths);
+    $shapes[$key] = shape_facts($spec);
 
     $result[$key] = [
         'group' => $want['group'],
@@ -220,7 +295,30 @@ foreach ($result as $key => $r) {
 }
 file_put_contents(OUT_MD, $md);
 
-echo 'Wrote '.OUT_JSON.' and '.OUT_MD."\n";
+$previous = is_file(OUT_SHAPES) ? json_decode((string) file_get_contents(OUT_SHAPES), true, flags: JSON_THROW_ON_ERROR) : [];
+$drifted = 0;
+foreach ($shapes as $key => $facts) {
+    // A key new to the baseline (or a first run) has nothing to compare against.
+    if (! isset($previous[$key])) {
+        continue;
+    }
+    $removed = array_diff($previous[$key], $facts);
+    $added = array_diff($facts, $previous[$key]);
+    if ($removed === [] && $added === []) {
+        continue;
+    }
+    $drifted++;
+    echo "  ~ {$key}: -".count($removed).' +'.count($added)."\n";
+    foreach ($removed as $f) {
+        echo "      - {$f}\n";
+    }
+    foreach ($added as $f) {
+        echo "      + {$f}\n";
+    }
+}
+file_put_contents(OUT_SHAPES, json_encode($shapes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
+
+echo 'Wrote '.OUT_JSON.', '.OUT_MD.' and '.OUT_SHAPES.($drifted > 0 ? "; {$drifted} spec(s) changed shape (see ~ above)" : '')."\n";
 
 if ($outdated > 0) {
     fwrite(STDERR, "{$outdated} newer release(s) available; bump the pins above.\n");
