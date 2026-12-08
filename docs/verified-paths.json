@@ -283,7 +283,6 @@
         "openApi": "https://raw.githubusercontent.com/HubSpot/HubSpot-public-api-spec-collection/main/PublicApiSpecs/Communication%20Preferences/Subscriptions/Rollouts/176901/2026-09/subscriptions.json",
         "paths": [
             "/communication-preferences/2026-09/definitions",
-            "/communication-preferences/2026-09/links/generate",
             "/communication-preferences/2026-09/statuses/batch/read",
             "/communication-preferences/2026-09/statuses/batch/unsubscribe-all",
             "/communication-preferences/2026-09/statuses/batch/unsubscribe-all/read",
