@@ -11,6 +11,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\Each;
 use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\Utils;
 use GuzzleHttp\TransferStats;
 use HubSpot\Api\AutomationApi;
 use HubSpot\Api\CmsApi;
@@ -21,6 +22,7 @@ use HubSpot\Api\EventsApi;
 use HubSpot\Api\MarketingApi;
 use HubSpot\Api\SettingsApi;
 use HubSpot\Contracts\AuthProvider;
+use HubSpot\Contracts\RefreshableAuth;
 use HubSpot\Exceptions\ApiException;
 use HubSpot\Exceptions\ConnectionException;
 use HubSpot\Middleware\RetryMiddleware;
@@ -30,6 +32,7 @@ use HubSpot\Resources\Scheduler;
 use HubSpot\Support\TransferLogger;
 use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -49,7 +52,19 @@ final class Client
      */
     public const DEFAULT_VERSION = '2026-09';
 
-    private const BASE_URI = 'https://api.hubapi.com';
+    public const SDK_VERSION = '0.3.2'; // x-release-please-version
+
+    /**
+     * Guzzle config every HubSpot client starts from. Guzzle's own default is no
+     * timeout at all, so a hung connection would block a worker forever; a
+     * per-request 'timeout' option still overrides these.
+     */
+    public const HTTP_DEFAULTS = [
+        'base_uri' => 'https://api.hubapi.com',
+        'connect_timeout' => 10,
+        'timeout' => 60,
+        'headers' => ['User-Agent' => 'pravnyadv-hubspot-php/'.self::SDK_VERSION],
+    ];
 
     private readonly ClientInterface $http;
 
@@ -78,8 +93,11 @@ final class Client
         $this->http = $http ?? self::defaultHttpClient($maxRetries, $middleware);
     }
 
-    /** @param  array<int|string, callable>  $middleware */
-    public static function defaultHttpClient(int $maxRetries = 3, array $middleware = []): GuzzleClient
+    /**
+     * @param  array<int|string, callable>  $middleware
+     * @param  array<string, mixed>  $config  Guzzle config over HTTP_DEFAULTS, e.g. ['timeout' => 600] for large uploads
+     */
+    public static function defaultHttpClient(int $maxRetries = 3, array $middleware = [], array $config = []): GuzzleClient
     {
         $stack = HandlerStack::create();
         $stack->push(RetryMiddleware::create($maxRetries));
@@ -90,8 +108,9 @@ final class Client
             $stack->push($fn, is_string($name) ? $name : '');
         }
 
-        return new GuzzleClient([
-            'base_uri' => self::BASE_URI,
+        $config['headers'] = ($config['headers'] ?? []) + self::HTTP_DEFAULTS['headers'];
+
+        return new GuzzleClient($config + self::HTTP_DEFAULTS + [
             'handler' => $stack,
             // Errors are mapped to typed exceptions in send(), after the retry
             // middleware has inspected the response status, so Guzzle must not
@@ -136,13 +155,7 @@ final class Client
      */
     public function send(string $method, string $path, array $options = []): ResponseInterface
     {
-        try {
-            $response = $this->http->request($method, ltrim($path, '/'), $this->prepareOptions($options));
-        } catch (GuzzleException $e) {
-            throw $this->mapFailure($e, $method, $path);
-        }
-
-        return $this->ensureSuccessful($response, $method, $path);
+        return $this->sendAsync($method, $path, $options)->wait();
     }
 
     /**
@@ -151,14 +164,62 @@ final class Client
      * GuzzleHttp\Promise\Utils::all()/settle() (or Pool) to fan out concurrent
      * requests, e.g. several timeline batches at once.
      *
+     * A 401 on a refreshable auth (OAuth) refreshes the token and replays the
+     * request once: HubSpot did not process it, so any method is safe to replay.
+     *
      * @param  array<string, mixed>  $options  Guzzle request options.
      */
     public function sendAsync(string $method, string $path, array $options = []): PromiseInterface
     {
-        return $this->http->requestAsync($method, ltrim($path, '/'), $this->prepareOptions($options))->then(
-            fn (ResponseInterface $response): ResponseInterface => $this->ensureSuccessful($response, $method, $path),
-            fn (Throwable $reason) => throw $this->mapFailure($reason, $method, $path),
+        return $this->attempt($method, $path, $options, mayReplay: $this->auth instanceof RefreshableAuth);
+    }
+
+    /** @param  array<string, mixed>  $options */
+    private function attempt(string $method, string $path, array $options, bool $mayReplay): PromiseInterface
+    {
+        $token = $this->auth->accessToken();
+        $settle = function (ResponseInterface $response) use ($method, $path, $options, $mayReplay, $token): ResponseInterface|PromiseInterface {
+            if ($mayReplay && $response->getStatusCode() === 401 && self::rewindBodies($options)) {
+                assert($this->auth instanceof RefreshableAuth);
+                $this->auth->refreshRejected($token);
+
+                return $this->attempt($method, $path, $options, mayReplay: false);
+            }
+
+            return $this->ensureSuccessful($response, $method, $path);
+        };
+
+        return $this->http->requestAsync($method, ltrim($path, '/'), $this->prepareOptions($options, $token))->then(
+            $settle,
+            // Only a caller-supplied client with http_errors on rejects with a response.
+            fn (Throwable $reason) => $reason instanceof BadResponseException
+                ? $settle($reason->getResponse())
+                : throw $this->mapFailure($reason, $method, $path),
         );
+    }
+
+    /**
+     * Rewind every body stream so a replay resends the full payload; false when
+     * one cannot be rewound, since replaying it would send a truncated body.
+     *
+     * @param  array<string, mixed>  $options
+     */
+    private static function rewindBodies(array $options): bool
+    {
+        $multipart = is_array($options['multipart'] ?? null) ? array_column($options['multipart'], 'contents') : [];
+        foreach ([$options['body'] ?? null, ...$multipart] as $body) {
+            if (is_resource($body)) {
+                $body = Utils::streamFor($body);
+            }
+            if ($body instanceof StreamInterface) {
+                if (! $body->isSeekable()) {
+                    return false;
+                }
+                $body->rewind();
+            }
+        }
+
+        return true;
     }
 
     public function responseFormat(): ResponseFormat
@@ -314,9 +375,9 @@ final class Client
      * @param  array<string, mixed>  $options
      * @return array<string, mixed>
      */
-    private function prepareOptions(array $options): array
+    private function prepareOptions(array $options, string $token): array
     {
-        $options['headers']['Authorization'] = 'Bearer '.$this->auth->accessToken();
+        $options['headers']['Authorization'] = 'Bearer '.$token;
 
         // HubSpot expects boolean query params as true/false, not PHP's default 1/0.
         if (isset($options['query']) && is_array($options['query'])) {
@@ -355,7 +416,7 @@ final class Client
             $response->getStatusCode(),
             (string) $response->getBody(),
             TransferLogger::requestContext($this->context, $method, $path, $response),
-            $response->hasHeader('Retry-After') ? (int) $response->getHeaderLine('Retry-After') : null,
+            ($ms = RetryMiddleware::retryAfterMs($response)) === null ? null : intdiv($ms + 999, 1000),
         );
     }
 
@@ -365,11 +426,6 @@ final class Client
      */
     private function mapFailure(Throwable $e, string $method, string $path): Throwable
     {
-        // Only a caller-supplied client with http_errors on throws for a status.
-        if ($e instanceof BadResponseException) {
-            return $this->mapError($e->getResponse(), $method, $path);
-        }
-
         if ($e instanceof GuzzleException) {
             return new ConnectionException(0, null, 'HubSpot request failed: '.$e->getMessage(), TransferLogger::requestContext($this->context, $method, $path), $e);
         }

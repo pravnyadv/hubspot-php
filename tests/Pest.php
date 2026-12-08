@@ -7,7 +7,12 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use HubSpot\Auth\AccessTokenAuth;
+use HubSpot\Auth\OAuthAuth;
+use HubSpot\Auth\OAuthClient;
+use HubSpot\Auth\TokenSet;
+use HubSpot\Auth\TokenStore;
 use HubSpot\Client;
+use HubSpot\Contracts\AuthProvider;
 use HubSpot\Middleware\RetryMiddleware;
 use HubSpot\ResponseFormat;
 use Psr\Log\AbstractLogger;
@@ -26,6 +31,7 @@ use Psr\Log\LoggerInterface;
  * @param  list<Response|Throwable>  $responses  Queued responses, one popped per attempt.
  * @param  array<string, mixed>  $context
  * @param  list<callable>  $middleware  pushed after retry, as Client::defaultHttpClient() does
+ * @param  ?AuthProvider  $auth  defaults to AccessTokenAuth('test-token')
  * @return array{0: Client, 1: MockHandler}
  */
 function mockClient(
@@ -35,6 +41,7 @@ function mockClient(
     array $context = [],
     ?LoggerInterface $logger = null,
     array $middleware = [],
+    ?AuthProvider $auth = null,
 ): array {
     $mock = new MockHandler($responses);
     $stack = HandlerStack::create($mock);
@@ -49,7 +56,26 @@ function mockClient(
         'http_errors' => false,
     ]);
 
-    return [new Client(new AccessTokenAuth('test-token'), $http, responseFormat: $format, context: $context, logger: $logger), $mock];
+    return [new Client($auth ?? new AccessTokenAuth('test-token'), $http, responseFormat: $format, context: $context, logger: $logger), $mock];
+}
+
+/**
+ * An OAuthAuth holding a still-valid 'old-token' whose OAuthClient answers each
+ * refresh with the next of $refreshedTokens as the new access token.
+ *
+ * @param  list<string>  $refreshedTokens
+ * @return array{0: OAuthAuth, 1: MockHandler} the MockHandler's count() is the refreshes not yet used
+ */
+function oauthAuth(array $refreshedTokens = [], ?TokenStore $store = null): array
+{
+    $mock = new MockHandler(array_map(
+        fn (string $token) => jsonResponse(200, ['access_token' => $token, 'refresh_token' => 'r-'.$token, 'expires_in' => 3600]),
+        $refreshedTokens,
+    ));
+    $tokens = new TokenSet('old-token', 'old-refresh', new DateTimeImmutable('+1 hour'));
+    $auth = new OAuthAuth(new OAuthClient(new GuzzleClient(['handler' => HandlerStack::create($mock)])), 'id', 'secret', $tokens, $store);
+
+    return [$auth, $mock];
 }
 
 /** A PSR-3 logger that keeps every record for assertions. */
