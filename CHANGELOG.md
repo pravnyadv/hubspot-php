@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.6](https://github.com/pravnyadv/hubspot-php/compare/v0.3.5...v0.3.6) (2026-12-08)
+
+
+### Features
+
+* pass a SearchRequest straight to search() ([#27](https://github.com/pravnyadv/hubspot-php/issues/27)) ([69158eb](https://github.com/pravnyadv/hubspot-php/commit/69158eb2a92d1e84aa9f44a3fefe99f52a00bddc))
+
 ## [0.3.5](https://github.com/pravnyadv/hubspot-php/compare/v0.3.4...v0.3.5) (2026-12-08)
 
 

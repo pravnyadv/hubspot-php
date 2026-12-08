@@ -52,7 +52,7 @@ final class Client
      */
     public const DEFAULT_VERSION = '2026-09';
 
-    public const SDK_VERSION = '0.3.5'; // x-release-please-version
+    public const SDK_VERSION = '0.3.6'; // x-release-please-version
 
     /**
      * Guzzle config every HubSpot client starts from. Guzzle's own default is no
