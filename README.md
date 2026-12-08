@@ -198,7 +198,7 @@ $client = HubSpot::withAccessToken($token, middleware: ['rate_limit' => $limiter
 
 ## Keeping paths current
 
-Paths come from HubSpot's OpenAPI catalog, not guesswork. After a HubSpot release, run `composer refresh-specs` to regenerate `docs/verified-paths.md`, then bump `Client::DEFAULT_VERSION`.
+Paths come from HubSpot's OpenAPI catalog, not guesswork. After a HubSpot release, run `composer refresh-specs` to regenerate `docs/verified-paths.md`, then bump `Client::DEFAULT_VERSION`. Each run also diffs request and response shapes against `docs/spec-shapes.json` and prints what changed (`~ key: -removed +added`), so a field HubSpot drops or makes required inside an existing version shows up too; commit the updated baseline with the fix.
 
 ## Development
 
