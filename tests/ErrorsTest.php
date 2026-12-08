@@ -20,6 +20,7 @@ use HubSpot\Exceptions\NotFoundException;
 use HubSpot\Exceptions\RateLimitException;
 use HubSpot\Exceptions\ServerException;
 use HubSpot\Exceptions\ValidationException;
+use HubSpot\Middleware\RetryMiddleware;
 use HubSpot\ResponseFormat;
 
 /** Run $call and return what it threw, failing the test if it did not throw. */
@@ -166,6 +167,26 @@ it('keeps Retry-After on a RateLimitException', function () {
     [$client] = mockClient([jsonResponse(429, ['message' => 'slow down'], ['Retry-After' => '7'])], maxRetries: 0);
 
     expect(caught(fn () => $client->request('GET', '/x'))->retryAfter)->toBe(7);
+});
+
+it('does not retry a 429 whose Retry-After exceeds maxDelayMs, and surfaces a RateLimitException', function () {
+    $mock = new MockHandler([jsonResponse(429, [], ['Retry-After' => '5']), jsonResponse(200)]);
+    $stack = HandlerStack::create($mock);
+    $stack->push(RetryMiddleware::create(3, 1, maxDelayMs: 1000));
+    $client = new Client(new AccessTokenAuth('t'), new GuzzleHttp\Client(['handler' => $stack, 'base_uri' => 'https://api.hubapi.com', 'http_errors' => false]));
+
+    $e = caught(fn () => $client->request('GET', '/x'));
+
+    expect($e)->toBeInstanceOf(RateLimitException::class);
+    expect($e->retryAfter)->toBe(5);
+    expect($mock->count())->toBe(1);
+});
+
+it('parses an HTTP-date Retry-After into the seconds until that date', function () {
+    $date = gmdate('D, d M Y H:i:s \G\M\T', time() + 10);
+    [$client] = mockClient([jsonResponse(429, [], ['Retry-After' => $date])], maxRetries: 0);
+
+    expect(caught(fn () => $client->request('GET', '/x'))->retryAfter)->toBeBetween(8, 12);
 });
 
 it('maps a transport failure to ConnectionException with status 0 and context', function () {

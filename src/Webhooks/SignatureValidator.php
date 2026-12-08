@@ -10,7 +10,8 @@ final class SignatureValidator
 
     /**
      * Validates a HubSpot v3 webhook signature (HMAC-SHA256, base64-encoded).
-     * Rejects requests whose timestamp is older than $maxAgeSeconds to prevent replay attacks.
+     * Rejects requests whose timestamp is more than $maxAgeSeconds away from now
+     * (in the past or the future) to prevent replay attacks.
      */
     public function isValidV3(
         string $method,
@@ -23,7 +24,8 @@ final class SignatureValidator
     ): bool {
         $now = $nowMs ?? (int) round(microtime(true) * 1000);
 
-        if ($now - (int) $timestamp > $maxAgeSeconds * 1000) {
+        // Both directions: a timestamp far in the future would stay "fresh" forever.
+        if (! ctype_digit($timestamp) || abs($now - (int) $timestamp) > $maxAgeSeconds * 1000) {
             return false;
         }
 

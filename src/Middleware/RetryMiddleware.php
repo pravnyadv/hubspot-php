@@ -23,20 +23,26 @@ use Psr\Http\Message\ResponseInterface;
  */
 final class RetryMiddleware
 {
-    public static function create(int $maxRetries = 3, int $baseDelayMs = 1000): callable
+    /**
+     * @param  int  $maxDelayMs  ceiling for any single wait, Retry-After included, so one
+     *                           response cannot park a worker for minutes
+     */
+    public static function create(int $maxRetries = 3, int $baseDelayMs = 1000, int $maxDelayMs = 30_000): callable
     {
-        return Middleware::retry(self::decider($maxRetries), self::delay($baseDelayMs));
+        return Middleware::retry(self::decider($maxRetries, $maxDelayMs), self::delay($baseDelayMs, $maxDelayMs));
     }
 
-    private static function decider(int $maxRetries): callable
+    private static function decider(int $maxRetries, int $maxDelayMs): callable
     {
         return static function (
             int $retries,
             RequestInterface $request,
             ?ResponseInterface $response,
             ?\Throwable $exception,
-        ) use ($maxRetries): bool {
-            if ($retries >= $maxRetries) {
+        ) use ($maxRetries, $maxDelayMs): bool {
+            // A Retry-After past the cap (e.g. a daily limit) would only be rejected
+            // again, so surface the RateLimitException instead of retrying early.
+            if ($retries >= $maxRetries || (self::retryAfterMs($response) ?? 0) > $maxDelayMs) {
                 return false;
             }
 
@@ -69,19 +75,28 @@ final class RetryMiddleware
 
     /**
      * Milliseconds to wait before attempt $retries (1-based): the Retry-After
-     * header when HubSpot sends one, otherwise exponential backoff off the base.
+     * header when HubSpot sends one, otherwise exponential backoff with full
+     * jitter, so workers that failed together do not retry together, capped at
+     * $maxDelayMs (the decider already refused a longer Retry-After).
      */
-    private static function delay(int $baseDelayMs): callable
+    private static function delay(int $baseDelayMs, int $maxDelayMs): callable
     {
-        return static function (int $retries, ?ResponseInterface $response) use ($baseDelayMs): int {
-            if ($response !== null && $response->hasHeader('Retry-After')) {
-                $retryAfter = (int) $response->getHeaderLine('Retry-After');
-                if ($retryAfter > 0) {
-                    return $retryAfter * 1000;
-                }
-            }
+        return static fn (int $retries, ?ResponseInterface $response): int => self::retryAfterMs($response)
+            ?: random_int(0, (int) min($baseDelayMs * 2 ** ($retries - 1), $maxDelayMs));
+    }
 
-            return (int) ($baseDelayMs * 2 ** ($retries - 1));
-        };
+    /** Retry-After as delta-seconds or an HTTP-date, in milliseconds; null when absent or unusable. */
+    public static function retryAfterMs(?ResponseInterface $response): ?int
+    {
+        $value = trim($response?->getHeaderLine('Retry-After') ?? '');
+        if ($value === '') {
+            return null;
+        }
+        if (is_numeric($value)) {
+            return max(0, (int) ceil((float) $value * 1000));
+        }
+        $at = strtotime($value);
+
+        return $at === false ? null : max(0, $at - time()) * 1000;
     }
 }

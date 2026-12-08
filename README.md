@@ -108,11 +108,17 @@ $auth = (new OAuthAuth($oauth, $clientId, $secret, $tokens))
 $client = HubSpot::withOAuth($auth);
 ```
 
+If HubSpot answers 401 (token revoked or expired early), the client refreshes once and replays the request.
+
+With several workers on one portal, pass a `TokenStore` (load, save, lock) as the fifth argument instead of the callback: a refresh then runs under your lock, and the workers that waited reuse the stored token rather than each refreshing.
+
 ### Webhooks
 
 ```php
 $ok = HubSpot::webhooks($clientSecret)->isValidV3($method, $url, $rawBody, $signature, $timestamp);
 ```
+
+A timestamp more than 5 minutes off, in either direction, fails.
 
 ### Concurrency
 
@@ -148,7 +154,9 @@ Every failed request throws an `ApiException` subclass picked by status, so you 
 
 Each one has `->status`, `->body`, and `->error`: HubSpot's error body parsed into a `HubSpotError` (`category`, `subCategory`, `correlationId`, `context`, `errors`), the same shape across every API. `getMessage()` is HubSpot's own message, with the first field error pulled out of validation failures.
 
-Transient failures retry with backoff, honoring `Retry-After`. A 429 retries on any method; a 5xx or dropped connection only on idempotent methods (never a POST/PATCH), so a create is never duplicated. Tune with `maxRetries` (`0` turns it off).
+Transient failures retry with jittered exponential backoff, honoring `Retry-After`. A 429 retries on any method; a 5xx or dropped connection only on idempotent methods (never a POST/PATCH), so a create is never duplicated. A `Retry-After` longer than 30 seconds (a daily limit) is not waited out: the `RateLimitException` surfaces at once. Tune with `maxRetries` (`0` turns it off), or build your own stack with `RetryMiddleware::create($maxRetries, $baseDelayMs, $maxDelayMs)`.
+
+Requests time out after 60 seconds (10 to connect) and send a `pravnyadv-hubspot-php/<version>` User-Agent. For large uploads, raise the timeout on the client: `new Client($auth, Client::defaultHttpClient(config: ['timeout' => 600]))`.
 
 ### Handling failures
 

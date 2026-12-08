@@ -9,6 +9,7 @@ use GuzzleHttp\Psr7\Response;
 use HubSpot\Auth\OAuthAuth;
 use HubSpot\Auth\OAuthClient;
 use HubSpot\Auth\TokenSet;
+use HubSpot\Auth\TokenStore;
 use HubSpot\Exceptions\AuthenticationException;
 
 it('auto-refreshes an expired token and invokes the onTokenRefreshed callback', function (): void {
@@ -123,4 +124,68 @@ it('onTokenRefreshed returns self for fluent chaining', function (): void {
     $result = $auth->onTokenRefreshed(function (TokenSet $ts): void {});
 
     expect($result)->toBe($auth);
+});
+
+/** In-memory TokenStore that records whether save() ran while the lock was held. */
+final class MemoryTokenStore implements TokenStore
+{
+    public bool $locked = false;
+
+    public int $locks = 0;
+
+    public ?bool $savedUnderLock = null;
+
+    public function __construct(public ?TokenSet $stored = null) {}
+
+    public function load(): ?TokenSet
+    {
+        return $this->stored;
+    }
+
+    public function save(TokenSet $tokens): void
+    {
+        $this->savedUnderLock = $this->locked;
+        $this->stored = $tokens;
+    }
+
+    public function lock(callable $refresh): mixed
+    {
+        $this->locks++;
+        $this->locked = true;
+        try {
+            return $refresh();
+        } finally {
+            $this->locked = false;
+        }
+    }
+}
+
+it('refreshRejected() does not refresh when the current token already differs from the rejected one', function (): void {
+    [$auth, $oauthMock] = oauthAuth(['new-token']);
+
+    $auth->refreshRejected('some-older-token');
+
+    expect($auth->accessToken())->toBe('old-token');
+    expect($oauthMock->count())->toBe(1);
+});
+
+it('with a TokenStore, a refresh runs inside the store lock and saves the new tokens', function (): void {
+    $store = new MemoryTokenStore;
+    [$auth] = oauthAuth(['new-token'], $store);
+
+    $auth->refreshRejected('old-token');
+
+    expect($store->locks)->toBe(1);
+    expect($store->savedUnderLock)->toBeTrue();
+    expect($store->stored->accessToken)->toBe('new-token');
+});
+
+it('with a TokenStore, a refresh is skipped when the store already holds fresh tokens', function (): void {
+    $store = new MemoryTokenStore(new TokenSet('stored-token', 'stored-refresh', new DateTimeImmutable('+1 hour')));
+    [$auth, $oauthMock] = oauthAuth(['new-token'], $store);
+
+    $auth->refreshRejected('old-token');
+
+    expect($auth->accessToken())->toBe('stored-token');
+    expect($oauthMock->count())->toBe(1);
 });

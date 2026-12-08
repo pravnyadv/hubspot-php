@@ -9,6 +9,7 @@ use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\TransferStats;
+use HubSpot\Client;
 use HubSpot\Exceptions\AuthenticationException;
 use HubSpot\Middleware\RetryMiddleware;
 use HubSpot\Support\TransferLogger;
@@ -39,12 +40,12 @@ final class OAuthClient
         // Retry transient failures (429/5xx) on token calls too: a failed refresh
         // cascades into every subsequent API request. http_errors stays on so a
         // 4xx still surfaces as an AuthenticationException.
-        $stack = HandlerStack::create();
-        $stack->push(RetryMiddleware::create());
-        $this->http = $http ?? new GuzzleClient([
-            'base_uri' => 'https://api.hubapi.com',
-            'handler' => $stack,
-        ]);
+        if ($http === null) {
+            $stack = HandlerStack::create();
+            $stack->push(RetryMiddleware::create());
+            $http = new GuzzleClient(Client::HTTP_DEFAULTS + ['handler' => $stack]);
+        }
+        $this->http = $http;
     }
 
     public function exchangeAuthorizationCode(

@@ -57,6 +57,19 @@ it('rejects a v3 signature whose timestamp exceeds maxAgeSeconds', function (): 
     expect($validator->isValidV3($method, $uri, $body, $signature, $timestamp, 300, $nowMs))->toBeFalse();
 });
 
+it('rejects a validly signed v3 request whose timestamp is too far in the future, or not numeric', function (string $timestamp): void {
+    $secret = 'test-secret';
+    $uri = 'https://example.com/webhook';
+    $body = '{"event":"contact.created"}';
+    $nowMs = 1700000000000;
+    $signature = base64_encode(hash_hmac('sha256', 'POST'.$uri.$body.$timestamp, $secret, true));
+
+    expect((new SignatureValidator($secret))->isValidV3('POST', $uri, $body, $signature, $timestamp, 300, $nowMs))->toBeFalse();
+})->with([
+    'more than maxAge ahead' => '1700000300001',
+    'non-numeric' => '1733600000000abc',
+]);
+
 // v2 tests
 
 it('validates a correct v2 signature', function (): void {
