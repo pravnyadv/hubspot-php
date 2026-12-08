@@ -100,7 +100,7 @@ $request = SearchRequest::create()
     ->where('lastname', 'EQ', 'Doe')
     ->limit(50);
 
-$client->crm()->contacts()->search($request->toArray());
+$client->crm()->contacts()->search($request);
 ```
 
 ### OAuth
@@ -216,8 +216,7 @@ do {
         ->where('hs_object_id', 'GT', $lastId)
         ->sort('hs_object_id', 'ASCENDING')
         ->properties(['email'])
-        ->limit(200)
-        ->toArray());
+        ->limit(200));
 
     foreach ($page->results as $contact) {
         // ...

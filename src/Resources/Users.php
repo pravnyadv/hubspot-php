@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace HubSpot\Resources;
 
 use HubSpot\Pagination\Paginator;
+use HubSpot\Search\SearchRequest;
 
 final class Users extends Resource
 {
@@ -49,10 +50,10 @@ final class Users extends Resource
     /**
      * Search CRM users by filter criteria.
      *
-     * @param  array<string, mixed>  $request
+     * @param  SearchRequest|array<string, mixed>  $request
      * @return array<mixed>|object
      */
-    public function search(array $request): array|object
+    public function search(SearchRequest|array $request): array|object
     {
         return $this->client->request('POST', "{$this->base()}/search", [
             'json' => $request,

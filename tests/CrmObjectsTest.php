@@ -4,6 +4,7 @@ declare(strict_types=1);
 use GuzzleHttp\Middleware;
 use HubSpot\Exceptions\ValidationException;
 use HubSpot\ResponseFormat;
+use HubSpot\Search\SearchRequest;
 
 test('get fetches a contact by id with default version in path', function () {
     [$client, $mock] = mockClient([
@@ -121,6 +122,19 @@ test('search posts the request body verbatim', function () {
     expect($request->getUri()->getPath())->toBe('/crm/objects/2026-09/contacts/search');
     expect(json_decode((string) $request->getBody(), true))->toBe($searchRequest);
     expect($result)->toBe(['total' => 1, 'results' => [['id' => '123']]]);
+});
+
+test('search() accepts a SearchRequest builder and sends the same body as toArray()', function () {
+    $search = SearchRequest::create()->where('lastname', 'EQ', 'Doe')->limit(50);
+    [$client, $mock] = mockClient([
+        jsonResponse(200, ['total' => 0, 'results' => []]),
+    ]);
+
+    $client->crm()->contacts()->search($search);
+
+    $request = $mock->getLastRequest();
+    expect($request->getMethod())->toBe('POST');
+    expect(json_decode((string) $request->getBody(), true))->toBe($search->toArray());
 });
 
 test('works with a non-standard object type in the path', function () {
