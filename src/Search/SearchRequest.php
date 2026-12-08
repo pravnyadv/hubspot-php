@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace HubSpot\Search;
 
 // Groups are OR-ed together; filters within a group are AND-ed (HubSpot PublicObjectSearchRequest).
-final class SearchRequest
+final class SearchRequest implements \JsonSerializable
 {
     /** @var list<list<array<string, mixed>>> */
     private array $filterGroups = [];
@@ -133,5 +133,15 @@ final class SearchRequest
         }
 
         return $body;
+    }
+
+    /**
+     * Lets a SearchRequest go straight into search(): json_encode() calls this.
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->toArray();
     }
 }

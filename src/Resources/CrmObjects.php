@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace HubSpot\Resources;
 
 use HubSpot\Client;
+use HubSpot\Search\SearchRequest;
 
 final class CrmObjects extends Resource
 {
@@ -93,12 +94,12 @@ final class CrmObjects extends Resource
     }
 
     /**
-     * Accepts a raw PublicObjectSearchRequest (filterGroups, properties, limit, query, sorts, after).
+     * Accepts a SearchRequest builder or a raw PublicObjectSearchRequest array.
      *
-     * @param  array<string, mixed>  $request
+     * @param  SearchRequest|array<string, mixed>  $request
      * @return array<mixed>|object
      */
-    public function search(array $request): array|object
+    public function search(SearchRequest|array $request): array|object
     {
         return $this->client->request('POST', "{$this->base()}/search", [
             'json' => $request,
