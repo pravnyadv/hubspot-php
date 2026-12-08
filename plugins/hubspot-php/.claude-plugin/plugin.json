@@ -1,6 +1,6 @@
 {
   "name": "hubspot-php",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Rules and best practices for coding against the pravnyadv/hubspot-php HubSpot SDK",
   "author": {
     "name": "Praveen Yadav"
