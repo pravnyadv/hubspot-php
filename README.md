@@ -19,6 +19,24 @@ composer require pravnyadv/hubspot-php
 
 PHP 8.3+, Guzzle 7 or 8.
 
+### For AI coding agents
+
+The package ships a short [Agent Skill](plugins/hubspot-php/skills/hubspot-php/SKILL.md) that stops Claude Code, Codex and other skill-aware agents from writing HubSpot's official SDK calls here, and sends them to this README and the source before they write code.
+
+Claude Code:
+
+```bash
+/plugin marketplace add pravnyadv/claude-plugins
+/plugin install hubspot-php@pravnyadv
+```
+
+Codex, or any agent that reads `.agents/skills` or `.claude/skills`: link the copy inside `vendor/`, which always matches the SDK version you have installed.
+
+```bash
+mkdir -p .agents/skills
+ln -s ../../vendor/pravnyadv/hubspot-php/plugins/hubspot-php/skills/hubspot-php .agents/skills/hubspot-php
+```
+
 ## Usage
 
 ```php
@@ -175,6 +193,39 @@ try {
 ```
 
 Avoid `catch (ApiException) { return null; }`. It turns a rate limit or an outage into "not found", and whatever acts on that null then does the wrong thing quietly. In a queue job, catch `RateLimitException` and re-queue it after `->retryAfter` seconds.
+
+## Gotchas
+
+HubSpot rules the code cannot show you, and the mistakes they cause.
+
+- This is not HubSpot's official `hubspot/api-client`. Both use the `HubSpot\` namespace, but `HubSpot\Factory`, `getCrm()->getContacts()->getBasicApi()` and its model classes do not exist here.
+- A batch call takes at most 100 inputs, and the SDK does not split them. Chunk first with `array_chunk($inputs, 100)`, and remove repeated ids, since one repeat fails the whole batch.
+- A batch can partly fail without an exception. HubSpot answers `207` with the rows that worked in `results` and the rest in `errors`, so check `$result->errors` after every batch call.
+- For syncs, prefer `batchUpsert` with an `idProperty` such as `email`. Running it again cannot create duplicates.
+- The client retries a 429 on any method, but a 5xx only on GET, PUT and DELETE. A POST that hit a 5xx may or may not have been applied, so make writes safe to repeat.
+- Worth retrying later: `RateLimitException` (after `retryAfter`), `ServerException`, `ConnectionException`. Not worth it: `ValidationException`, `ForbiddenException`, `NotFoundException`, and an `AuthenticationException` from a failed refresh. Fail the job instead.
+- Search returns at most 200 records per page and stops at 10,000. Its results also lag writes by a few seconds, so keep the id a create returned instead of searching for it.
+- CRM objects have no `all()`. To walk every matching record, past the 10,000 cap, page by `hs_object_id`:
+
+```php
+$lastId = '0';
+do {
+    $page = $client->crm()->contacts()->search(SearchRequest::create()
+        ->where('lifecyclestage', 'EQ', 'customer')
+        ->where('hs_object_id', 'GT', $lastId)
+        ->sort('hs_object_id', 'ASCENDING')
+        ->properties(['email'])
+        ->limit(200)
+        ->toArray());
+
+    foreach ($page->results as $contact) {
+        // ...
+        $lastId = $contact->id;
+    }
+} while (count($page->results) === 200);
+```
+
+- With several workers on one OAuth portal, pass a `TokenStore` (see [OAuth](#oauth)) so only one of them refreshes the token.
 
 ## Logging and context
 

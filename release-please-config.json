@@ -6,7 +6,10 @@
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": true,
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["src/Client.php"]
+      "extra-files": [
+        "src/Client.php",
+        { "type": "json", "path": "plugins/hubspot-php/.claude-plugin/plugin.json", "jsonpath": "$.version" }
+      ]
     }
   }
 }
