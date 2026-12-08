@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.4](https://github.com/pravnyadv/hubspot-php/compare/v0.3.3...v0.3.4) (2026-12-08)
+
+
+### Features
+
+* agent skill pointer and README gotchas ([fc72471](https://github.com/pravnyadv/hubspot-php/commit/fc72471a25dd28c73455c4854f6951d1b3f68308))
+* ship an agent skill for Claude Code, Codex and other agents ([66dbdea](https://github.com/pravnyadv/hubspot-php/commit/66dbdeac0d0fabf5a66b135f8f2e1a42d0fe0609))
+
 ## [0.3.3](https://github.com/pravnyadv/hubspot-php/compare/v0.3.2...v0.3.3) (2026-12-08)
 
 
