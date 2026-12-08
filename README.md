@@ -5,11 +5,7 @@
 [![PHP Version](https://img.shields.io/packagist/php-v/pravnyadv/hubspot-php.svg)](https://packagist.org/packages/pravnyadv/hubspot-php)
 [![License](https://img.shields.io/github/license/pravnyadv/hubspot-php.svg)](LICENSE)
 
-A framework-free PHP SDK for the HubSpot CRM and dated API versions, including `2026-09` and later. Install it with Composer as [`pravnyadv/hubspot-php`](https://packagist.org/packages/pravnyadv/hubspot-php).
-
-We built this framework-free HubSpot PHP SDK for teams adopting HubSpot's date-versioned APIs. CRM, account, and CMS resources default to `2026-09`, with per-family version pinning. It also includes OAuth refresh, retries, cursor pagination, typed exceptions, webhook verification, async requests, and plain object or array responses. Endpoint paths are mapped from HubSpot's OpenAPI catalog.
-
-Responses are plain `stdClass` objects by default, with associative arrays available when preferred. The client is framework-free and supports PHP 8.3+, Guzzle 7 or 8, and per-family API version pinning.
+A framework-free PHP SDK for HubSpot's date-versioned APIs (`2026-09` and later), with endpoint paths mapped from HubSpot's OpenAPI catalog. It handles OAuth refresh, retries, cursor pagination, batch splitting, typed exceptions, webhook verification and async requests, and returns plain `stdClass` objects or arrays.
 
 ## Install
 
@@ -21,7 +17,7 @@ PHP 8.3+, Guzzle 7 or 8.
 
 ### For AI coding agents
 
-The package ships a short [Agent Skill](plugins/hubspot-php/skills/hubspot-php/SKILL.md) that stops Claude Code, Codex and other skill-aware agents from writing HubSpot's official SDK calls here, and sends them to this README and the source before they write code.
+A short [Agent Skill](plugins/hubspot-php/skills/hubspot-php/SKILL.md) stops Claude Code, Codex and other agents from writing HubSpot's official SDK calls here, and points them at this README and the source.
 
 Claude Code:
 
@@ -30,7 +26,7 @@ Claude Code:
 /plugin install hubspot-php@pravnyadv
 ```
 
-Codex, or any agent that reads `.agents/skills` or `.claude/skills`: link the copy inside `vendor/`, which always matches the SDK version you have installed.
+Codex, or any agent that reads `.agents/skills`: link the copy in `vendor/`, which matches your installed version.
 
 ```bash
 mkdir -p .agents/skills
@@ -172,7 +168,7 @@ Every failed request throws an `ApiException` subclass picked by status, so you 
 
 Each one has `->status`, `->body`, and `->error`: HubSpot's error body parsed into a `HubSpotError` (`category`, `subCategory`, `correlationId`, `context`, `errors`), the same shape across every API. `getMessage()` is HubSpot's own message, with the first field error pulled out of validation failures.
 
-Transient failures retry with jittered exponential backoff, honoring `Retry-After`. A 429 retries on any method; a 5xx or dropped connection only on idempotent methods (never a POST/PATCH), so a create is never duplicated. A `Retry-After` longer than 30 seconds (a daily limit) is not waited out: the `RateLimitException` surfaces at once. Tune with `maxRetries` (`0` turns it off), or build your own stack with `RetryMiddleware::create($maxRetries, $baseDelayMs, $maxDelayMs)`.
+Transient failures retry with jittered exponential backoff, honoring `Retry-After`. A 429 retries on any method; a 5xx or dropped connection only on GET, PUT and DELETE, so a create is never duplicated (but a POST that hit a 5xx may or may not have applied, so make writes safe to repeat). A `Retry-After` longer than 30 seconds (a daily limit) is not waited out: the `RateLimitException` surfaces at once. Tune with `maxRetries` (`0` turns it off), or build your own stack with `RetryMiddleware::create($maxRetries, $baseDelayMs, $maxDelayMs)`.
 
 Requests time out after 60 seconds (10 to connect) and send a `pravnyadv-hubspot-php/<version>` User-Agent. For large uploads, raise the timeout on the client: `new Client($auth, Client::defaultHttpClient(config: ['timeout' => 600]))`.
 
@@ -192,18 +188,23 @@ try {
 }
 ```
 
-Avoid `catch (ApiException) { return null; }`. It turns a rate limit or an outage into "not found", and whatever acts on that null then does the wrong thing quietly. In a queue job, catch `RateLimitException` and re-queue it after `->retryAfter` seconds.
+Avoid `catch (ApiException) { return null; }`: it turns a rate limit or outage into "not found". In a queue job, re-queue a `RateLimitException` after `->retryAfter` seconds, retry `ServerException` and `ConnectionException` later, and fail the job on `ValidationException`, `ForbiddenException`, `NotFoundException` or an `AuthenticationException` from a failed refresh.
 
 ## Gotchas
 
-HubSpot rules the code cannot show you, and the mistakes they cause.
-
 - This is not HubSpot's official `hubspot/api-client`. Both use the `HubSpot\` namespace, but `HubSpot\Factory`, `getCrm()->getContacts()->getBasicApi()` and its model classes do not exist here.
-- A batch call takes at most 100 inputs, and the SDK does not split them. Chunk first with `array_chunk($inputs, 100)`, and remove repeated ids, since one repeat fails the whole batch.
-- A batch can partly fail without an exception. HubSpot answers `207` with the rows that worked in `results` and the rest in `errors`, so check `$result->errors` after every batch call.
-- For syncs, prefer `batchUpsert` with an `idProperty` such as `email`. Running it again cannot create duplicates.
-- The client retries a 429 on any method, but a 5xx only on GET, PUT and DELETE. A POST that hit a 5xx may or may not have been applied, so make writes safe to repeat.
-- Worth retrying later: `RateLimitException` (after `retryAfter`), `ServerException`, `ConnectionException`. Not worth it: `ValidationException`, `ForbiddenException`, `NotFoundException`, and an `AuthenticationException` from a failed refresh. Fail the job instead.
+- HubSpot takes at most 100 inputs per batch call. The SDK splits a larger list into calls of 100 and merges their `results` and `errors` into one response. Remove repeated ids first, since one repeat fails its whole call.
+- A batch can partly fail without an exception (HubSpot answers `207`), so check `$result->errors` after every batch call. If a later call of a split batch fails outright, its inputs come back as one `CHUNK_FAILED` row under `context.inputs`, keeping the ids already written. Only a failing first call throws.
+- For syncs, prefer an upsert keyed by a unique property. Running it again cannot create duplicates:
+
+```php
+$result = $client->crm()->contacts()->upsert([
+    ['email' => 'ada@example.com', 'firstname' => 'Ada'],
+    ['email' => 'alan@example.com', 'firstname' => 'Alan'],
+], by: 'email');
+```
+
+`batchUpsert()` still takes HubSpot's raw `{id, idProperty, properties}` inputs.
 - Search returns at most 200 records per page and stops at 10,000. Its results also lag writes by a few seconds, so keep the id a create returned instead of searching for it.
 - CRM objects have no `all()`. To walk every matching record, past the 10,000 cap, page by `hs_object_id`:
 
@@ -224,8 +225,6 @@ do {
     }
 } while (count($page->results) === 200);
 ```
-
-- With several workers on one OAuth portal, pass a `TokenStore` (see [OAuth](#oauth)) so only one of them refreshes the token.
 
 ## Logging and context
 
@@ -249,7 +248,7 @@ $client = HubSpot::withAccessToken($token, middleware: ['rate_limit' => $limiter
 
 ## Keeping paths current
 
-Paths come from HubSpot's OpenAPI catalog, not guesswork. After a HubSpot release, run `composer refresh-specs` to regenerate `docs/verified-paths.md`, then bump `Client::DEFAULT_VERSION`. Each run also diffs request and response shapes against `docs/spec-shapes.json` and prints what changed (`~ key: -removed +added`), so a field HubSpot drops or makes required inside an existing version shows up too; commit the updated baseline with the fix.
+After a HubSpot release, run `composer refresh-specs` to regenerate `docs/verified-paths.md`, then bump `Client::DEFAULT_VERSION`. It also diffs request and response shapes against `docs/spec-shapes.json` (`~ key: -removed +added`), so a field dropped or made required inside an existing version shows up; commit the new baseline with the fix.
 
 ## Development
 

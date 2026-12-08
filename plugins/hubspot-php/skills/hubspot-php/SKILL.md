@@ -10,7 +10,7 @@ This project uses `pravnyadv/hubspot-php`, a framework-free client for HubSpot's
 
 Before writing HubSpot code:
 
-1. Read `vendor/pravnyadv/hubspot-php/README.md`, all of it. Its **Gotchas** section holds the HubSpot rules the code cannot show: 100 inputs per batch, `207` partial failures, the 10,000 search cap and the `hs_object_id` walk past it, which errors to retry, and OAuth across several workers.
+1. Read `vendor/pravnyadv/hubspot-php/README.md`, all of it. It holds the HubSpot rules the code cannot show: batches split at 100 inputs, `207` partial failures and `CHUNK_FAILED` rows, the 10,000 search cap and the `hs_object_id` walk past it, which errors to retry, and OAuth across several workers.
 2. Find the method in the source, not from memory. Product groups are in `vendor/pravnyadv/hubspot-php/src/Api/*Api.php` (`$client->crm()`, `cms()`, `marketing()`, ...); each returns a resource class in `src/Resources/` whose public methods and docblocks are the API. Exceptions are in `src/Exceptions/`, OAuth in `src/Auth/`.
 3. For an endpoint with no method, use `$client->request($method, $path)` with a path from `vendor/pravnyadv/hubspot-php/docs/verified-paths.md`. Never write a `/v1/`, `/v3/` or `/v4/` path.
 

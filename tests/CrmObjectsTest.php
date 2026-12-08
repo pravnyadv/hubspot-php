@@ -1,6 +1,9 @@
 <?php
 
 declare(strict_types=1);
+use GuzzleHttp\Middleware;
+use HubSpot\Exceptions\ValidationException;
+use HubSpot\ResponseFormat;
 
 test('get fetches a contact by id with default version in path', function () {
     [$client, $mock] = mockClient([
@@ -187,3 +190,87 @@ it('merge() and gdprDelete() POST the right paths', function () {
     $client->crm()->contacts()->gdprDelete(['objectId' => '1']);
     expect($mock->getLastRequest()->getUri()->getPath())->toBe('/crm/objects/2026-09/contacts/gdpr-delete');
 });
+
+it('sends a batch of more than 100 inputs as calls of at most 100 and merges the results', function () {
+    $history = [];
+    [$client, $mock] = mockClient([
+        jsonResponse(200, ['status' => 'COMPLETE', 'results' => array_fill(0, 100, ['id' => 'a'])]),
+        jsonResponse(200, ['status' => 'COMPLETE', 'results' => array_fill(0, 100, ['id' => 'b'])]),
+        jsonResponse(200, ['status' => 'COMPLETE', 'results' => array_fill(0, 50, ['id' => 'c'])]),
+    ], middleware: [Middleware::history($history)]);
+
+    $result = $client->crm()->contacts()->batchCreate(array_fill(0, 250, ['properties' => []]));
+
+    $sizes = array_map(fn ($t) => count(json_decode((string) $t['request']->getBody(), true)['inputs']), $history);
+    expect($sizes)->toBe([100, 100, 50]);
+    expect($result['results'])->toHaveCount(250);
+    expect($result)->not->toHaveKey('errors');
+});
+
+it('merges error rows from every chunk and counts them in numErrors', function () {
+    $error = ['status' => 'error', 'category' => 'VALIDATION_ERROR', 'message' => 'bad'];
+    [$client] = mockClient([
+        jsonResponse(207, ['results' => [['id' => '1']], 'errors' => [$error], 'numErrors' => 1]),
+        jsonResponse(207, ['results' => [['id' => '2']], 'errors' => [$error, $error], 'numErrors' => 2]),
+    ], maxRetries: 0);
+
+    $result = $client->crm()->contacts()->batchCreate(array_fill(0, 150, ['properties' => []]));
+
+    expect($result['results'])->toHaveCount(2);
+    expect($result['errors'])->toHaveCount(3);
+    expect($result['numErrors'])->toBe(3);
+});
+
+it('turns a chunk that fails after an earlier success into a CHUNK_FAILED error row and keeps earlier results', function () {
+    [$client] = mockClient([
+        jsonResponse(200, ['results' => [['id' => '1']]]),
+        jsonResponse(400, ['message' => 'nope']),
+    ], maxRetries: 0);
+    $inputs = array_map(fn ($i) => ['properties' => ['n' => $i]], range(0, 149));
+
+    $result = $client->crm()->contacts()->batchCreate($inputs);
+
+    expect($result['results'])->toBe([['id' => '1']]);
+    expect($result['numErrors'])->toBe(1);
+    expect($result['errors'][0]['category'])->toBe('CHUNK_FAILED');
+    expect($result['errors'][0]['context']['httpStatus'])->toBe(400);
+    expect($result['errors'][0]['context']['inputs'])->toBe(array_slice($inputs, 100));
+});
+
+it('throws the ApiException subclass when the first chunk fails', function () {
+    [$client] = mockClient([jsonResponse(400, ['message' => 'nope'])], maxRetries: 0);
+
+    $client->crm()->contacts()->batchCreate(array_fill(0, 150, ['properties' => []]));
+})->throws(ValidationException::class);
+
+it('returns a merged multi-chunk response as a stdClass in Object format', function () {
+    [$client] = mockClient([
+        jsonResponse(200, ['results' => [['id' => '1']]]),
+        jsonResponse(200, ['results' => [['id' => '2']]]),
+    ], maxRetries: 0, format: ResponseFormat::Object);
+
+    $result = $client->crm()->contacts()->batchCreate(array_fill(0, 150, ['properties' => []]));
+
+    expect($result)->toBeInstanceOf(stdClass::class);
+    expect($result->results)->toHaveCount(2);
+});
+
+it('upsert() POSTs batch/upsert with id, idProperty and properties per row', function () {
+    [$client, $mock] = mockClient([jsonResponse(200, ['results' => []])]);
+    $row = ['email' => 'a@x.com', 'firstname' => 'A'];
+
+    $client->crm()->contacts()->upsert([$row], by: 'email');
+
+    $request = $mock->getLastRequest();
+    expect($request->getMethod())->toBe('POST');
+    expect($request->getUri()->getPath())->toBe('/crm/objects/2026-09/contacts/batch/upsert');
+    expect(json_decode((string) $request->getBody(), true))->toBe([
+        'inputs' => [['id' => 'a@x.com', 'idProperty' => 'email', 'properties' => $row]],
+    ]);
+});
+
+it('upsert() throws InvalidArgumentException when a row has no value for the by property', function () {
+    [$client] = mockClient([]);
+
+    $client->crm()->contacts()->upsert([['firstname' => 'A']], by: 'email');
+})->throws(InvalidArgumentException::class);

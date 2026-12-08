@@ -141,6 +141,24 @@ final class CrmObjects extends Resource
         return $this->batch("{$this->base()}/batch/upsert", $inputs);
     }
 
+    /**
+     * Upsert plain property rows keyed by a unique property:
+     * upsert([['email' => 'a@x.com', 'firstname' => 'A']], by: 'email').
+     *
+     * @param  list<array<string, mixed>>  $rows  each must hold the $by property
+     * @return array<mixed>|object
+     */
+    public function upsert(array $rows, string $by): array|object
+    {
+        return $this->batchUpsert(array_map(static function (array $row) use ($by): array {
+            if (! isset($row[$by]) || $row[$by] === '') {
+                throw new \InvalidArgumentException("Every upsert row needs a '{$by}' value.");
+            }
+
+            return ['id' => (string) $row[$by], 'idProperty' => $by, 'properties' => $row];
+        }, $rows));
+    }
+
     /** @param  list<array<string, mixed>>  $inputs */
     public function batchArchive(array $inputs): void
     {
