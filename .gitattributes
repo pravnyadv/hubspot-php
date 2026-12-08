@@ -3,7 +3,6 @@
 /tests            export-ignore
 /bin/smoke-test.php export-ignore
 /docs/spec-shapes.json export-ignore
-/.claude-plugin   export-ignore
 /.gitattributes   export-ignore
 /.gitignore       export-ignore
 /phpstan.neon     export-ignore
