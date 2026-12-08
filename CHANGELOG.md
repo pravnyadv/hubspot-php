@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.3](https://github.com/pravnyadv/hubspot-php/compare/v0.3.2...v0.3.3) (2026-12-08)
+
+
+### Features
+
+* harden transport (timeouts, 401 refresh, token store, retry jitter) ([4252a2e](https://github.com/pravnyadv/hubspot-php/commit/4252a2ea9a5e40e943be0678c5519cd1eed38b47))
+* harden transport (timeouts, 401 refresh, token store, retry jitter) ([6c38146](https://github.com/pravnyadv/hubspot-php/commit/6c38146afeb7e44c691e1db5fefdc5a92d9390d4))
+
 ## [0.3.2](https://github.com/pravnyadv/hubspot-php/compare/v0.3.1...v0.3.2) (2026-11-09)
 
 
