@@ -199,9 +199,18 @@ Avoid `catch (ApiException) { return null; }`. It turns a rate limit or an outag
 HubSpot rules the code cannot show you, and the mistakes they cause.
 
 - This is not HubSpot's official `hubspot/api-client`. Both use the `HubSpot\` namespace, but `HubSpot\Factory`, `getCrm()->getContacts()->getBasicApi()` and its model classes do not exist here.
-- A batch call takes at most 100 inputs, and the SDK does not split them. Chunk first with `array_chunk($inputs, 100)`, and remove repeated ids, since one repeat fails the whole batch.
-- A batch can partly fail without an exception. HubSpot answers `207` with the rows that worked in `results` and the rest in `errors`, so check `$result->errors` after every batch call.
-- For syncs, prefer `batchUpsert` with an `idProperty` such as `email`. Running it again cannot create duplicates.
+- HubSpot takes at most 100 inputs per batch call. The SDK splits a larger list into calls of 100 and merges their `results` and `errors` into one response. Remove repeated ids first, since one repeat fails its whole call.
+- A batch can partly fail without an exception. HubSpot answers `207` with the rows that worked in `results` and the rest in `errors`, so check `$result->errors` after every batch call. When a later call of a split batch fails outright, its inputs come back as one `errors` row with category `CHUNK_FAILED` (inputs under `context.inputs`), so the ids already written are not lost. Only a failing first call throws.
+- For syncs, prefer an upsert keyed by a unique property. Running it again cannot create duplicates:
+
+```php
+$result = $client->crm()->contacts()->upsert([
+    ['email' => 'ada@example.com', 'firstname' => 'Ada'],
+    ['email' => 'alan@example.com', 'firstname' => 'Alan'],
+], by: 'email');
+```
+
+`batchUpsert()` still takes HubSpot's raw `{id, idProperty, properties}` inputs.
 - The client retries a 429 on any method, but a 5xx only on GET, PUT and DELETE. A POST that hit a 5xx may or may not have been applied, so make writes safe to repeat.
 - Worth retrying later: `RateLimitException` (after `retryAfter`), `ServerException`, `ConnectionException`. Not worth it: `ValidationException`, `ForbiddenException`, `NotFoundException`, and an `AuthenticationException` from a failed refresh. Fail the job instead.
 - Search returns at most 200 records per page and stops at 10,000. Its results also lag writes by a few seconds, so keep the id a create returned instead of searching for it.
