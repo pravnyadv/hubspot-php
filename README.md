@@ -19,6 +19,24 @@ composer require pravnyadv/hubspot-php
 
 PHP 8.3+, Guzzle 7 or 8.
 
+### For AI coding agents
+
+The package ships an [Agent Skill](plugins/hubspot-php/skills/hubspot-php/SKILL.md) that teaches Claude Code, Codex and other skill-aware agents how to use this SDK: which methods exist, get vs find, batch limits, error handling, OAuth token persistence, webhooks and tests.
+
+Claude Code:
+
+```bash
+/plugin marketplace add pravnyadv/hubspot-php
+/plugin install hubspot-php@pravnyadv-hubspot-php
+```
+
+Codex, or any agent that reads `.agents/skills` or `.claude/skills`: link the copy inside `vendor/`, which always matches the SDK version you have installed.
+
+```bash
+mkdir -p .agents/skills
+ln -s ../../vendor/pravnyadv/hubspot-php/plugins/hubspot-php/skills/hubspot-php .agents/skills/hubspot-php
+```
+
 ## Usage
 
 ```php
