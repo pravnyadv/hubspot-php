@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.5](https://github.com/pravnyadv/hubspot-php/compare/v0.3.4...v0.3.5) (2026-12-08)
+
+
+### Features
+
+* split batches over 100 inputs and add upsert(..., by:) ([#25](https://github.com/pravnyadv/hubspot-php/issues/25)) ([870ed53](https://github.com/pravnyadv/hubspot-php/commit/870ed5366dfbc61290a86c4df5e7346f815a2bff))
+
 ## [0.3.4](https://github.com/pravnyadv/hubspot-php/compare/v0.3.3...v0.3.4) (2026-12-08)
 
 
